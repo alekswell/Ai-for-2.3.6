@@ -21,9 +21,57 @@ final class AiClient {
             "Что на этом фото? Опиши и, если там задача или текст, реши или переведи.";
 
     private final CertVerifier verifier;
+    /** Адрес прокси (например oldai.name.workers.dev) или пусто — тогда напрямую в Google. */
+    private final String proxyHost;
+    private final String proxyPass;
 
     AiClient(CertVerifier verifier) {
+        this(verifier, "", "");
+    }
+
+    AiClient(CertVerifier verifier, String proxyHost, String proxyPass) {
         this.verifier = verifier;
+        this.proxyHost = cleanHost(proxyHost);
+        this.proxyPass = proxyPass == null ? "" : proxyPass.trim();
+    }
+
+    /** Оставляет только имя сайта: убирает https://, путь и пробелы. */
+    static String cleanHost(String h) {
+        if (h == null) {
+            return "";
+        }
+        h = h.trim();
+        int i = h.indexOf("://");
+        if (i >= 0) {
+            h = h.substring(i + 3);
+        }
+        int slash = h.indexOf('/');
+        if (slash >= 0) {
+            h = h.substring(0, slash);
+        }
+        return h.replaceAll("[^A-Za-z0-9.-]", "");
+    }
+
+    private String geminiHost() {
+        return proxyHost.length() > 0 ? proxyHost : GEMINI_HOST;
+    }
+
+    /** Заголовки Gemini: ключ (если он есть) и пароль прокси (если он задан). */
+    private String[] geminiHeaders(String key, boolean json) {
+        List<String> h = new ArrayList<String>();
+        if (key != null && key.length() > 0) {
+            h.add("x-goog-api-key");
+            h.add(key);
+        }
+        if (proxyHost.length() > 0 && proxyPass.length() > 0) {
+            h.add("x-proxy-pass");
+            h.add(proxyPass);
+        }
+        if (json) {
+            h.add("Content-Type");
+            h.add("application/json; charset=UTF-8");
+        }
+        return h.toArray(new String[h.size()]);
     }
 
     // ---------- Gemini ----------
@@ -52,10 +100,9 @@ final class AiClient {
                 new JSONArray().put(new JSONObject().put("text", SYSTEM_PROMPT))));
         byte[] body = root.toString().getBytes("UTF-8");
 
-        HttpReader.Response r = TlsHttp.request("POST", GEMINI_HOST,
+        HttpReader.Response r = TlsHttp.request("POST", geminiHost(),
                 "/v1beta/models/" + cleanModel(model) + ":generateContent",
-                new String[]{"x-goog-api-key", key, "Content-Type", "application/json; charset=UTF-8"},
-                body, verifier, 120000);
+                geminiHeaders(key, true), body, verifier, 120000);
 
         JSONObject j = parseOrNull(r.bodyText());
         if (r.status != 200) {
@@ -90,8 +137,8 @@ final class AiClient {
     }
 
     String[] geminiModels(String key) throws Exception {
-        HttpReader.Response r = TlsHttp.request("GET", GEMINI_HOST, "/v1beta/models?pageSize=100",
-                new String[]{"x-goog-api-key", key}, null, verifier, 60000);
+        HttpReader.Response r = TlsHttp.request("GET", geminiHost(), "/v1beta/models?pageSize=100",
+                geminiHeaders(key, false), null, verifier, 60000);
         JSONObject j = parseOrNull(r.bodyText());
         if (r.status != 200) {
             throw new Exception(errorText(r.status, j));
@@ -205,7 +252,9 @@ final class AiClient {
             }
         }
         String hint;
-        if (status == 401 || status == 403) {
+        if (status == 401 && msg != null && msg.indexOf("proxy") >= 0) {
+            hint = "Пароль прокси не совпал. Проверь поле «Пароль прокси» в настройках.";
+        } else if (status == 401 || status == 403) {
             hint = "Проверь ключ API в настройках.";
         } else if (status == 404) {
             hint = "Такой модели нет. В настройках нажми «Список моделей» и выбери из списка.";

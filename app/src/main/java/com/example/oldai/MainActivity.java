@@ -252,7 +252,10 @@ public class MainActivity extends Activity {
         final String provider = prefs.getString("provider", "gemini");
         final String key = prefs.getString(provider + "_key", "").trim();
         final String model = prefs.getString(provider + "_model", defaultModel(provider)).trim();
-        if (key.length() == 0) {
+        final String proxy = prefs.getString("proxy_host", "").trim();
+        final String proxyPass = prefs.getString("proxy_pass", "").trim();
+        final boolean viaProxy = provider.equals("gemini") && proxy.length() > 0;
+        if (key.length() == 0 && !viaProxy) {
             appendChat("Сначала впиши ключ API в «Настройках».");
             openSettings();
             return;
@@ -272,7 +275,7 @@ public class MainActivity extends Activity {
             @Override
             protected String[] doInBackground(Void... params) {
                 try {
-                    AiClient client = new AiClient(getVerifier());
+                    AiClient client = new AiClient(getVerifier(), viaProxy ? proxy : "", proxyPass);
                     String answer;
                     if (provider.equals("deepseek")) {
                         answer = client.deepseek(key, model, hist, prompt);
@@ -531,9 +534,18 @@ public class MainActivity extends Activity {
         l.addView(label("Gemini: модель"));
         final EditText gModel = field(prefs.getString("gemini_model", defaultModel("gemini")));
         l.addView(gModel);
+        l.addView(label("Прокси для Gemini (необязательно): адрес без https://, например oldai.name.workers.dev. "
+                + "Если указан, запросы идут через него, а ключ можно оставить пустым."));
+        final EditText pHost = field(prefs.getString("proxy_host", ""));
+        l.addView(pHost);
+        l.addView(label("Пароль прокси (если задан в прокси)"));
+        final EditText pPass = field(prefs.getString("proxy_pass", ""));
+        l.addView(pPass);
+
         l.addView(makeButton("Список моделей Gemini", new View.OnClickListener() {
             public void onClick(View v) {
-                listModels("gemini", gKey.getText().toString().trim(), gModel);
+                listModels("gemini", gKey.getText().toString().trim(), gModel,
+                        pHost.getText().toString().trim(), pPass.getText().toString().trim());
             }
         }));
 
@@ -545,7 +557,7 @@ public class MainActivity extends Activity {
         l.addView(dModel);
         l.addView(makeButton("Список моделей DeepSeek", new View.OnClickListener() {
             public void onClick(View v) {
-                listModels("deepseek", dKey.getText().toString().trim(), dModel);
+                listModels("deepseek", dKey.getText().toString().trim(), dModel, "", "");
             }
         }));
 
@@ -570,6 +582,8 @@ public class MainActivity extends Activity {
                         .putString("provider", provider.getSelectedItemPosition() == 1 ? "deepseek" : "gemini")
                         .putString("gemini_key", gKey.getText().toString().trim())
                         .putString("gemini_model", gModel.getText().toString().trim())
+                        .putString("proxy_host", AiClient.cleanHost(pHost.getText().toString()))
+                        .putString("proxy_pass", pPass.getText().toString().trim())
                         .putString("deepseek_key", dKey.getText().toString().trim())
                         .putString("deepseek_model", dModel.getText().toString().trim())
                         .commit();
@@ -596,8 +610,9 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private void listModels(final String provider, final String key, final EditText target) {
-        if (key.length() == 0) {
+    private void listModels(final String provider, final String key, final EditText target,
+                            final String proxy, final String proxyPass) {
+        if (key.length() == 0 && !(provider.equals("gemini") && proxy.length() > 0)) {
             Toast.makeText(this, "Сначала впиши ключ", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -606,7 +621,8 @@ public class MainActivity extends Activity {
             @Override
             protected Object doInBackground(Void... params) {
                 try {
-                    AiClient c = new AiClient(getVerifier());
+                    AiClient c = new AiClient(getVerifier(),
+                            provider.equals("gemini") ? proxy : "", proxyPass);
                     return provider.equals("deepseek") ? c.deepseekModels(key) : c.geminiModels(key);
                 } catch (Throwable t) {
                     return describe(t);
@@ -664,8 +680,12 @@ public class MainActivity extends Activity {
                         name = "gemini_key";
                     } else if (name.equals("deepseek")) {
                         name = "deepseek_key";
+                    } else if (name.equals("proxy")) {
+                        name = "proxy_host";
+                        val = AiClient.cleanHost(val);
                     }
                     if (name.equals("gemini_key") || name.equals("deepseek_key")
+                            || name.equals("proxy_host") || name.equals("proxy_pass")
                             || name.equals("gemini_model") || name.equals("deepseek_model")
                             || (name.equals("provider") && (val.equals("gemini") || val.equals("deepseek")))) {
                         ed.putString(name, val);
