@@ -44,3 +44,25 @@ proxy_pass=ТВОЙ_ПАРОЛЬ
 
 Другие нейросети (ChatGPT, Claude и т. д.) прокси не поддерживает: для них в поле адреса можно вписать
 любой свой адрес или обратный прокси.
+
+## Автоматическая выкладка из GitHub
+
+Чтобы не вставлять код в Cloudflare вручную, Worker можно выкладывать автоматически: при каждом изменении
+`proxy/worker.js` (и по кнопке) GitHub сам публикует его в Cloudflare и задаёт секреты. Настроить нужно один раз.
+Имя Worker берётся из `proxy/wrangler.toml` (сейчас `gentle-hill-53b9`, адрес остаётся прежним).
+
+1. **Токен Cloudflare.** dash.cloudflare.com → иконка профиля → **My Profile** → **API Tokens** → **Create Token** →
+   шаблон **Edit Cloudflare Workers** → **Continue to summary** → **Create Token**. Скопируй токен.
+   Токен никому не присылай и в чат не вставляй.
+2. **Account ID.** dash.cloudflare.com → **Workers & Pages**: справа на странице есть поле **Account ID**, скопируй его.
+3. **Секреты GitHub.** Репозиторий → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+   Создай:
+   - `CLOUDFLARE_API_TOKEN` — токен из шага 1;
+   - `CLOUDFLARE_ACCOUNT_ID` — из шага 2;
+   - `PROXY_PASS` — придуманный пароль (тот же вводится в приложении в поле «Пароль адреса»);
+   - по желанию `GEMINI_API_KEY` и `DEEPSEEK_API_KEY`, тогда ключи на телефоне вводить не нужно.
+4. **Запуск.** Вкладка **Actions** → **Deploy proxy** → **Run workflow**. Зелёная галочка значит, что Worker выложен.
+   Открой его адрес в браузере: должно быть написано `OldAI proxy OK`.
+
+Если секретов `CLOUDFLARE_API_TOKEN` и `CLOUDFLARE_ACCOUNT_ID` нет, запуск завершится без ошибки, но с жёлтым
+предупреждением, что прокси не выложен.

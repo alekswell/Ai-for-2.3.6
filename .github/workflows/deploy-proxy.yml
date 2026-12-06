@@ -1,0 +1,56 @@
+name: Deploy proxy
+
+# Выкладывает proxy/worker.js в Cloudflare Workers. Запускается при изменении прокси
+# или вручную: Actions -> Deploy proxy -> Run workflow.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proxy/worker.js'
+      - 'proxy/wrangler.toml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PROXY_PASS: ${{ secrets.PROXY_PASS }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Cloudflare secrets
+        id: chk
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::Прокси не выложен: в секретах репозитория нет CLOUDFLARE_API_TOKEN и/или CLOUDFLARE_ACCOUNT_ID. Инструкция: proxy/README.md, раздел про автоматическую выкладку."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.chk.outputs.ok == 'true'
+        with:
+          node-version: '20'
+
+      - name: Deploy Worker
+        if: steps.chk.outputs.ok == 'true'
+        working-directory: proxy
+        run: npx --yes wrangler@3 deploy
+
+      - name: Set Worker secrets
+        if: steps.chk.outputs.ok == 'true'
+        working-directory: proxy
+        run: |
+          for NAME in PROXY_PASS GEMINI_API_KEY DEEPSEEK_API_KEY; do
+            VALUE="${!NAME}"
+            if [ -n "$VALUE" ]; then
+              printf '%s' "$VALUE" | npx --yes wrangler@3 secret put "$NAME"
+            else
+              echo "Секрет $NAME в GitHub не задан, в Worker он не меняется."
+            fi
+          done

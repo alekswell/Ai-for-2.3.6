@@ -1,0 +1,7 @@
+# Настройки выкладки Worker (читает wrangler при деплое из GitHub Actions).
+# Имя совпадает с уже созданным Worker, поэтому адрес gentle-hill-53b9.novegan7.workers.dev не меняется.
+# Хочешь другой Worker: поменяй имя здесь.
+name = "gentle-hill-53b9"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
