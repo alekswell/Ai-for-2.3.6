@@ -2,13 +2,15 @@
 // Телефон шлёт запрос сюда, Worker пересылает его в Google и возвращает ответ.
 //
 // Настройки (Workers → твой Worker → Settings → Variables and Secrets):
-//   GEMINI_API_KEY  (Secret)  — ключ Gemini; тогда на телефоне ключ вводить не нужно
-//   PROXY_PASS      (Secret)  — пароль, который телефон шлёт в заголовке x-proxy-pass
+//   GEMINI_API_KEY    (Secret) — ключ Gemini; тогда на телефоне ключ вводить не нужно
+//   DEEPSEEK_API_KEY  (Secret) — то же для DeepSeek
+//   PROXY_PASS        (Secret) — пароль, который телефон шлёт в заголовке x-proxy-pass
 //
 // Без PROXY_PASS ключ из GEMINI_API_KEY не используется: иначе любой, кто узнает адрес,
 // тратил бы твою квоту.
 
-const UPSTREAM = "https://generativelanguage.googleapis.com";
+const GEMINI = "https://generativelanguage.googleapis.com";
+const DEEPSEEK = "https://api.deepseek.com";
 
 function fail(status, message) {
   return new Response(JSON.stringify({ error: { message: message } }), {
@@ -21,7 +23,16 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (!url.pathname.startsWith("/v1beta/")) {
+    let upstreamBase, keyHeader, keyEnv;
+    if (url.pathname.startsWith("/v1beta/")) {
+      upstreamBase = GEMINI;
+      keyHeader = "x-goog-api-key";
+      keyEnv = env.GEMINI_API_KEY;
+    } else if (url.pathname === "/chat/completions" || url.pathname === "/models") {
+      upstreamBase = DEEPSEEK;
+      keyHeader = "authorization";
+      keyEnv = env.DEEPSEEK_API_KEY ? "Bearer " + env.DEEPSEEK_API_KEY : "";
+    } else {
       return new Response("OldAI proxy OK", { status: 200 });
     }
 
@@ -30,31 +41,31 @@ export default {
       return fail(401, "bad proxy password");
     }
 
-    let key = request.headers.get("x-goog-api-key") || "";
+    let key = request.headers.get(keyHeader) || "";
     if (!key) {
-      if (!env.GEMINI_API_KEY) {
-        return fail(401, "No API key: впиши ключ в приложении или добавь GEMINI_API_KEY в прокси");
+      if (!keyEnv) {
+        return fail(401, "No API key: впиши ключ в приложении или добавь его в прокси");
       }
       if (!pass) {
         return fail(403, "proxy: задай PROXY_PASS, иначе ключ из прокси не используется");
       }
-      key = env.GEMINI_API_KEY;
+      key = keyEnv;
     }
 
     const headers = new Headers();
-    headers.set("x-goog-api-key", key);
+    headers.set(keyHeader, key);
     headers.set("Content-Type", request.headers.get("Content-Type") || "application/json");
 
     const method = request.method === "GET" ? "GET" : "POST";
     let upstream;
     try {
-      upstream = await fetch(UPSTREAM + url.pathname + url.search, {
+      upstream = await fetch(upstreamBase + url.pathname + url.search, {
         method: method,
         headers: headers,
         body: method === "GET" ? undefined : request.body,
       });
     } catch (e) {
-      return fail(502, "proxy: не удалось связаться с Google: " + e);
+      return fail(502, "proxy: не удалось связаться с сервером нейросети: " + e);
     }
 
     return new Response(upstream.body, {

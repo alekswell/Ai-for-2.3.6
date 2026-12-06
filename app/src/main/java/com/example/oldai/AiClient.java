@@ -8,11 +8,8 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Запросы к Gemini и DeepSeek напрямую с телефона. */
+/** Запросы к нейросетям напрямую с телефона: Gemini, Claude и любые OpenAI-совместимые. */
 final class AiClient {
-
-    static final String GEMINI_HOST = "generativelanguage.googleapis.com";
-    static final String DEEPSEEK_HOST = "api.deepseek.com";
 
     private static final String SYSTEM_PROMPT =
             "Отвечай на языке собеседника, кратко и по делу: экран у него маленький. "
@@ -21,49 +18,116 @@ final class AiClient {
             "Что на этом фото? Опиши и, если там задача или текст, реши или переведи.";
 
     private final CertVerifier verifier;
-    /** Адрес прокси (например oldai.name.workers.dev) или пусто — тогда напрямую в Google. */
-    private final String proxyHost;
+    private final Providers.P provider;
+    /** Свой адрес вместо официального: имя сайта или IP, можно с http://, портом и путём. */
+    private final String address;
     private final String proxyPass;
 
-    AiClient(CertVerifier verifier) {
-        this(verifier, "", "");
-    }
-
-    AiClient(CertVerifier verifier, String proxyHost, String proxyPass) {
+    AiClient(CertVerifier verifier, Providers.P provider, String address, String proxyPass) {
         this.verifier = verifier;
-        this.proxyHost = cleanHost(proxyHost);
+        this.provider = provider;
+        this.address = cleanAddress(address);
         this.proxyPass = proxyPass == null ? "" : proxyPass.trim();
     }
 
-    /** Оставляет только имя сайта: убирает https://, путь и пробелы. */
-    static String cleanHost(String h) {
-        if (h == null) {
+    // ---------- адрес ----------
+
+    /** Оставляет в адресе только допустимые символы, убирает пробелы и хвостовой слэш. */
+    static String cleanAddress(String a) {
+        if (a == null) {
             return "";
         }
-        h = h.trim();
-        int i = h.indexOf("://");
-        if (i >= 0) {
-            h = h.substring(i + 3);
+        a = a.trim().replaceAll("[^A-Za-z0-9.:/_-]", "");
+        while (a.endsWith("/")) {
+            a = a.substring(0, a.length() - 1);
         }
-        int slash = h.indexOf('/');
+        return a;
+    }
+
+    /** Куда стучаться: узел, порт, шифрование, значение заголовка Host и путь (пусто — по умолчанию). */
+    static final class Endpoint {
+        boolean tls = true;
+        String host;
+        int port = 443;
+        String hostHeader;
+        String basePath = "";
+    }
+
+    static Endpoint parseEndpoint(String addr, String defaultHost) {
+        Endpoint e = new Endpoint();
+        addr = cleanAddress(addr);
+        if (addr.length() == 0) {
+            e.host = defaultHost;
+            e.hostHeader = defaultHost;
+            return e;
+        }
+        boolean explicitScheme = false;
+        if (addr.startsWith("http://")) {
+            e.tls = false;
+            explicitScheme = true;
+            addr = addr.substring(7);
+        } else if (addr.startsWith("https://")) {
+            explicitScheme = true;
+            addr = addr.substring(8);
+        }
+        int slash = addr.indexOf('/');
         if (slash >= 0) {
-            h = h.substring(0, slash);
+            e.basePath = addr.substring(slash);
+            addr = addr.substring(0, slash);
         }
-        return h.replaceAll("[^A-Za-z0-9.-]", "");
+        int explicitPort = -1;
+        int colon = addr.lastIndexOf(':');
+        if (colon >= 0) {
+            try {
+                explicitPort = Integer.parseInt(addr.substring(colon + 1));
+            } catch (NumberFormatException ex) {
+                explicitPort = -1;
+            }
+            addr = addr.substring(0, colon);
+        }
+        e.host = addr;
+        // У голого IP не бывает нормального сертификата, поэтому без схемы считаем его обычным HTTP
+        if (!explicitScheme && addr.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
+            e.tls = false;
+        }
+        int def = e.tls ? 443 : 80;
+        e.port = explicitPort > 0 && explicitPort < 65536 ? explicitPort : def;
+        e.hostHeader = e.port == def ? e.host : e.host + ":" + e.port;
+        return e;
     }
 
-    private String geminiHost() {
-        return proxyHost.length() > 0 ? proxyHost : GEMINI_HOST;
+    /** suffix — часть после базового пути, например /chat/completions. */
+    private HttpReader.Response call(String method, String suffix, String[] headers, byte[] body,
+                                     int timeoutMs) throws Exception {
+        Endpoint e = parseEndpoint(address, provider.host);
+        if (e.host.length() == 0) {
+            throw new Exception("Для этой нейросети нужен адрес. Пример: api.example.com/v1 "
+                    + "или 192.168.1.5:11434/v1");
+        }
+        String base = e.basePath.length() > 0 ? e.basePath : provider.basePath;
+        return TlsHttp.request(method, e.host, e.port, e.tls, e.hostHeader, base + suffix,
+                headers, body, verifier, timeoutMs);
     }
 
-    /** Заголовки Gemini: ключ (если он есть) и пароль прокси (если он задан). */
-    private String[] geminiHeaders(String key, boolean json) {
+    private String[] headers(String key, boolean json) {
         List<String> h = new ArrayList<String>();
         if (key != null && key.length() > 0) {
-            h.add("x-goog-api-key");
-            h.add(key);
+            if (Providers.FMT_GEMINI.equals(provider.format)) {
+                h.add("x-goog-api-key");
+                h.add(key);
+            } else if (Providers.FMT_ANTHROPIC.equals(provider.format)) {
+                h.add("x-api-key");
+                h.add(key);
+            } else {
+                h.add("Authorization");
+                h.add("Bearer " + key);
+            }
         }
-        if (proxyHost.length() > 0 && proxyPass.length() > 0) {
+        if (Providers.FMT_ANTHROPIC.equals(provider.format)) {
+            h.add("anthropic-version");
+            h.add("2023-06-01");
+        }
+        if (address.length() > 0 && proxyPass.length() > 0) {
             h.add("x-proxy-pass");
             h.add(proxyPass);
         }
@@ -74,10 +138,25 @@ final class AiClient {
         return h.toArray(new String[h.size()]);
     }
 
-    // ---------- Gemini ----------
+    // ---------- чат ----------
 
-    /** history: пары {"user"|"model", текст} */
-    String gemini(String key, String model, List<String[]> history, String prompt, byte[] jpeg)
+    /** history: пары {"user"|"model", текст}. jpeg может быть null. */
+    String chat(String key, String model, List<String[]> history, String prompt, byte[] jpeg)
+            throws Exception {
+        if (model.trim().length() == 0) {
+            throw new Exception("Не указана модель. В «Настройках» нажми «Список моделей» и выбери одну.");
+        }
+        String text = prompt.length() == 0 ? DEFAULT_PHOTO_PROMPT : prompt;
+        if (Providers.FMT_GEMINI.equals(provider.format)) {
+            return gemini(key, model, history, text, jpeg);
+        }
+        if (Providers.FMT_ANTHROPIC.equals(provider.format)) {
+            return anthropic(key, model, history, text, jpeg);
+        }
+        return openai(key, model, history, text, jpeg);
+    }
+
+    private String gemini(String key, String model, List<String[]> history, String text, byte[] jpeg)
             throws Exception {
         JSONArray contents = new JSONArray();
         for (String[] m : history) {
@@ -91,19 +170,16 @@ final class AiClient {
             inline.put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP));
             parts.put(new JSONObject().put("inline_data", inline));
         }
-        parts.put(new JSONObject().put("text", prompt.length() == 0 ? DEFAULT_PHOTO_PROMPT : prompt));
+        parts.put(new JSONObject().put("text", text));
         contents.put(new JSONObject().put("role", "user").put("parts", parts));
 
         JSONObject root = new JSONObject();
         root.put("contents", contents);
         root.put("system_instruction", new JSONObject().put("parts",
                 new JSONArray().put(new JSONObject().put("text", SYSTEM_PROMPT))));
-        byte[] body = root.toString().getBytes("UTF-8");
 
-        HttpReader.Response r = TlsHttp.request("POST", geminiHost(),
-                "/v1beta/models/" + cleanModel(model) + ":generateContent",
-                geminiHeaders(key, true), body, verifier, 120000);
-
+        HttpReader.Response r = call("POST", "/models/" + cleanModel(model) + ":generateContent",
+                headers(key, true), root.toString().getBytes("UTF-8"), 120000);
         JSONObject j = parseOrNull(r.bodyText());
         if (r.status != 200) {
             throw new Exception(errorText(r.status, j));
@@ -136,60 +212,32 @@ final class AiClient {
         return sb.toString().trim();
     }
 
-    String[] geminiModels(String key) throws Exception {
-        HttpReader.Response r = TlsHttp.request("GET", geminiHost(), "/v1beta/models?pageSize=100",
-                geminiHeaders(key, false), null, verifier, 60000);
-        JSONObject j = parseOrNull(r.bodyText());
-        if (r.status != 200) {
-            throw new Exception(errorText(r.status, j));
-        }
-        List<String> out = new ArrayList<String>();
-        JSONArray arr = j == null ? null : j.optJSONArray("models");
-        if (arr != null) {
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject m = arr.getJSONObject(i);
-                JSONArray methods = m.optJSONArray("supportedGenerationMethods");
-                boolean ok = false;
-                if (methods != null) {
-                    for (int k = 0; k < methods.length(); k++) {
-                        if ("generateContent".equals(methods.optString(k))) {
-                            ok = true;
-                        }
-                    }
-                }
-                String name = m.optString("name", "");
-                if (name.startsWith("models/")) {
-                    name = name.substring(7);
-                }
-                if (ok && name.length() > 0) {
-                    out.add(name);
-                }
-            }
-        }
-        return out.toArray(new String[out.size()]);
-    }
-
-    // ---------- DeepSeek (только текст) ----------
-
-    String deepseek(String key, String model, List<String[]> history, String prompt) throws Exception {
+    private String openai(String key, String model, List<String[]> history, String text, byte[] jpeg)
+            throws Exception {
         JSONArray msgs = new JSONArray();
         msgs.put(new JSONObject().put("role", "system").put("content", SYSTEM_PROMPT));
         for (String[] m : history) {
             msgs.put(new JSONObject().put("role", "model".equals(m[0]) ? "assistant" : "user")
                     .put("content", m[1]));
         }
-        msgs.put(new JSONObject().put("role", "user").put("content", prompt));
+        if (jpeg != null) {
+            JSONArray parts = new JSONArray();
+            parts.put(new JSONObject().put("type", "text").put("text", text));
+            JSONObject url = new JSONObject().put("url",
+                    "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            parts.put(new JSONObject().put("type", "image_url").put("image_url", url));
+            msgs.put(new JSONObject().put("role", "user").put("content", parts));
+        } else {
+            msgs.put(new JSONObject().put("role", "user").put("content", text));
+        }
 
         JSONObject root = new JSONObject();
         root.put("model", model.trim());
         root.put("messages", msgs);
         root.put("stream", false);
 
-        HttpReader.Response r = TlsHttp.request("POST", DEEPSEEK_HOST, "/chat/completions",
-                new String[]{"Authorization", "Bearer " + key,
-                        "Content-Type", "application/json; charset=UTF-8"},
-                root.toString().getBytes("UTF-8"), verifier, 180000);
-
+        HttpReader.Response r = call("POST", "/chat/completions", headers(key, true),
+                root.toString().getBytes("UTF-8"), 180000);
         JSONObject j = parseOrNull(r.bodyText());
         if (r.status != 200) {
             throw new Exception(errorText(r.status, j));
@@ -198,27 +246,99 @@ final class AiClient {
         if (choices == null || choices.length() == 0) {
             throw new Exception("Ответа нет");
         }
-        String text = choices.getJSONObject(0).getJSONObject("message").optString("content", "");
-        if (text.length() == 0) {
+        JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+        String out = msg == null ? "" : msg.optString("content", "");
+        if (out.length() == 0 || out.equals("null")) {
             throw new Exception("Пустой ответ");
         }
-        return text.trim();
+        return out.trim();
     }
 
-    String[] deepseekModels(String key) throws Exception {
-        HttpReader.Response r = TlsHttp.request("GET", DEEPSEEK_HOST, "/models",
-                new String[]{"Authorization", "Bearer " + key}, null, verifier, 60000);
+    private String anthropic(String key, String model, List<String[]> history, String text, byte[] jpeg)
+            throws Exception {
+        JSONArray msgs = new JSONArray();
+        for (String[] m : history) {
+            msgs.put(new JSONObject().put("role", "model".equals(m[0]) ? "assistant" : "user")
+                    .put("content", m[1]));
+        }
+        if (jpeg != null) {
+            JSONArray parts = new JSONArray();
+            JSONObject src = new JSONObject();
+            src.put("type", "base64");
+            src.put("media_type", "image/jpeg");
+            src.put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            parts.put(new JSONObject().put("type", "image").put("source", src));
+            parts.put(new JSONObject().put("type", "text").put("text", text));
+            msgs.put(new JSONObject().put("role", "user").put("content", parts));
+        } else {
+            msgs.put(new JSONObject().put("role", "user").put("content", text));
+        }
+
+        JSONObject root = new JSONObject();
+        root.put("model", model.trim());
+        root.put("max_tokens", 2048);
+        root.put("system", SYSTEM_PROMPT);
+        root.put("messages", msgs);
+
+        HttpReader.Response r = call("POST", "/messages", headers(key, true),
+                root.toString().getBytes("UTF-8"), 180000);
+        JSONObject j = parseOrNull(r.bodyText());
+        if (r.status != 200) {
+            throw new Exception(errorText(r.status, j));
+        }
+        JSONArray content = j == null ? null : j.optJSONArray("content");
+        StringBuilder sb = new StringBuilder();
+        if (content != null) {
+            for (int i = 0; i < content.length(); i++) {
+                JSONObject p = content.getJSONObject(i);
+                if ("text".equals(p.optString("type"))) {
+                    sb.append(p.optString("text", ""));
+                }
+            }
+        }
+        if (sb.length() == 0) {
+            throw new Exception("Пустой ответ");
+        }
+        return sb.toString().trim();
+    }
+
+    // ---------- список моделей ----------
+
+    String[] models(String key) throws Exception {
+        boolean gem = Providers.FMT_GEMINI.equals(provider.format);
+        HttpReader.Response r = call("GET", gem ? "/models?pageSize=100" : "/models",
+                headers(key, false), null, 60000);
         JSONObject j = parseOrNull(r.bodyText());
         if (r.status != 200) {
             throw new Exception(errorText(r.status, j));
         }
         List<String> out = new ArrayList<String>();
-        JSONArray arr = j == null ? null : j.optJSONArray("data");
+        JSONArray arr = j == null ? null : j.optJSONArray(gem ? "models" : "data");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
-                String id = arr.getJSONObject(i).optString("id", "");
-                if (id.length() > 0) {
-                    out.add(id);
+                JSONObject m = arr.getJSONObject(i);
+                if (gem) {
+                    JSONArray methods = m.optJSONArray("supportedGenerationMethods");
+                    boolean ok = false;
+                    if (methods != null) {
+                        for (int k = 0; k < methods.length(); k++) {
+                            if ("generateContent".equals(methods.optString(k))) {
+                                ok = true;
+                            }
+                        }
+                    }
+                    String name = m.optString("name", "");
+                    if (name.startsWith("models/")) {
+                        name = name.substring(7);
+                    }
+                    if (ok && name.length() > 0) {
+                        out.add(name);
+                    }
+                } else {
+                    String id = m.optString("id", "");
+                    if (id.length() > 0) {
+                        out.add(id);
+                    }
                 }
             }
         }
@@ -249,17 +369,19 @@ final class AiClient {
             JSONObject err = j.optJSONObject("error");
             if (err != null) {
                 msg = err.optString("message", null);
+            } else if (j.optString("error", "").length() > 0) {
+                msg = j.optString("error");
             }
         }
         String hint;
         if (status == 401 && msg != null && msg.indexOf("proxy") >= 0) {
-            hint = "Пароль прокси не совпал. Проверь поле «Пароль прокси» в настройках.";
+            hint = "Пароль адреса не совпал. Проверь поле «Пароль адреса» в настройках.";
         } else if (status == 401 || status == 403) {
             hint = "Проверь ключ API в настройках.";
         } else if (status == 404) {
-            hint = "Такой модели нет. В настройках нажми «Список моделей» и выбери из списка.";
+            hint = "Не найдено: неверная модель или адрес. В настройках нажми «Список моделей».";
         } else if (status == 429) {
-            hint = "Превышен лимит запросов или бесплатная квота. Подожди или выбери другую модель.";
+            hint = "Превышен лимит запросов или квота. Подожди или выбери другую модель.";
         } else if (status == 400 && msg != null && msg.toLowerCase().indexOf("api key") >= 0) {
             hint = "Ключ API не подходит. Проверь, что он вставлен целиком.";
         } else {

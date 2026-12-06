@@ -46,6 +46,7 @@ import java.security.Provider;
 import java.security.Security;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 
@@ -249,19 +250,24 @@ public class MainActivity extends Activity {
         if (prompt.length() == 0 && img == null) {
             return;
         }
-        final String provider = prefs.getString("provider", "gemini");
-        final String key = prefs.getString(provider + "_key", "").trim();
-        final String model = prefs.getString(provider + "_model", defaultModel(provider)).trim();
-        final String proxy = prefs.getString("proxy_host", "").trim();
+        final Providers.P prov = Providers.byId(prefs.getString("provider", "gemini"));
+        final String key = prefs.getString(prov.id + "_key", "").trim();
+        final String model = prefs.getString(prov.id + "_model", prov.model).trim();
+        final String proxy = prefs.getString(Providers.addrKey(prov.id), "").trim();
         final String proxyPass = prefs.getString("proxy_pass", "").trim();
-        final boolean viaProxy = provider.equals("gemini") && proxy.length() > 0;
-        if (key.length() == 0 && !viaProxy) {
+        if (prov.host.length() == 0 && proxy.length() == 0) {
+            appendChat("Для «" + prov.title + "» впиши адрес в «Настройках».");
+            openSettings();
+            return;
+        }
+        if (key.length() == 0 && proxy.length() == 0) {
             appendChat("Сначала впиши ключ API в «Настройках».");
             openSettings();
             return;
         }
-        if (provider.equals("deepseek") && img != null) {
-            appendChat("DeepSeek через API не принимает фото. Выбери Gemini в «Настройках» или нажми «Убрать».");
+        if (img != null && !prov.vision) {
+            appendChat(prov.title + " через API не принимает фото. Выбери другую нейросеть "
+                    + "в «Настройках» (например Gemini) или нажми «Убрать».");
             return;
         }
 
@@ -275,14 +281,8 @@ public class MainActivity extends Activity {
             @Override
             protected String[] doInBackground(Void... params) {
                 try {
-                    AiClient client = new AiClient(getVerifier(), viaProxy ? proxy : "", proxyPass);
-                    String answer;
-                    if (provider.equals("deepseek")) {
-                        answer = client.deepseek(key, model, hist, prompt);
-                    } else {
-                        answer = client.gemini(key, model, hist, prompt, img);
-                    }
-                    return new String[]{"ok", answer};
+                    AiClient client = new AiClient(getVerifier(), prov, proxy, proxyPass);
+                    return new String[]{"ok", client.chat(key, model, hist, prompt, img)};
                 } catch (Throwable t) {
                     return new String[]{"err", describe(t)};
                 }
@@ -310,10 +310,6 @@ public class MainActivity extends Activity {
         busy = b;
         sendBtn.setEnabled(!b);
         statusView.setText(b ? "Думаю…" : "Нейронка");
-    }
-
-    private static String defaultModel(String provider) {
-        return provider.equals("deepseek") ? "deepseek-flash" : "gemini-3.6-flash";
     }
 
     private static String describe(Throwable t) {
@@ -512,6 +508,24 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- настройки
 
+    private String[] loadEdit(String id) {
+        Providers.P p = Providers.byId(id);
+        return new String[]{
+                prefs.getString(id + "_key", ""),
+                prefs.getString(id + "_model", p.model),
+                prefs.getString(Providers.addrKey(id), "")};
+    }
+
+    private static String addrHint(Providers.P p) {
+        if (p.host.length() == 0) {
+            return "Адрес (обязателен): например api.example.com/v1 или 192.168.1.5:11434/v1 "
+                    + "(Ollama на ПК). IP без https:// идёт обычным HTTP.";
+        }
+        return "Свой адрес вместо официального (необязательно): имя сайта или IP, например "
+                + "oldai.name.workers.dev или 192.168.1.5:8080. Если указан, запросы идут туда, "
+                + "а ключ можно оставить пустым, если он задан на том конце.";
+    }
+
     private void openSettings() {
         final ScrollView sv = new ScrollView(this);
         final LinearLayout l = new LinearLayout(this);
@@ -520,51 +534,71 @@ public class MainActivity extends Activity {
         sv.addView(l);
 
         l.addView(label("Какая нейросеть отвечает"));
-        final Spinner provider = new Spinner(this);
-        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item,
-                new String[]{"Gemini (понимает фото)", "DeepSeek (только текст)"});
+        final Spinner spin = new Spinner(this);
+        String[] titles = new String[Providers.ALL.length];
+        for (int i = 0; i < titles.length; i++) {
+            titles[i] = Providers.ALL[i].title + (Providers.ALL[i].vision ? "" : " (только текст)");
+        }
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, titles);
         ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        provider.setAdapter(ad);
-        provider.setSelection(prefs.getString("provider", "gemini").equals("deepseek") ? 1 : 0);
-        l.addView(provider);
+        spin.setAdapter(ad);
+        final String startId = Providers.byId(prefs.getString("provider", "gemini")).id;
+        spin.setSelection(Providers.indexOf(startId));
+        l.addView(spin);
 
-        l.addView(label("Gemini: ключ API"));
-        final EditText gKey = field(prefs.getString("gemini_key", ""));
-        l.addView(gKey);
-        l.addView(label("Gemini: модель"));
-        final EditText gModel = field(prefs.getString("gemini_model", defaultModel("gemini")));
-        l.addView(gModel);
-        l.addView(label("Прокси для Gemini (необязательно): адрес без https://, например oldai.name.workers.dev. "
-                + "Если указан, запросы идут через него, а ключ можно оставить пустым."));
-        final EditText pHost = field(prefs.getString("proxy_host", ""));
-        l.addView(pHost);
-        l.addView(label("Пароль прокси (если задан в прокси)"));
+        final String[] cur = {startId};
+        final HashMap<String, String[]> edits = new HashMap<String, String[]>();
+        String[] first = loadEdit(startId);
+
+        l.addView(label("Ключ API"));
+        final EditText keyF = field(first[0]);
+        l.addView(keyF);
+        l.addView(label("Модель (или выбери из списка кнопкой ниже)"));
+        final EditText modelF = field(first[1]);
+        l.addView(modelF);
+        final TextView addrLabel = label(addrHint(Providers.byId(startId)));
+        l.addView(addrLabel);
+        final EditText addrF = field(first[2]);
+        l.addView(addrF);
+        l.addView(label("Пароль адреса (общий, нужен только если задан на том конце)"));
         final EditText pPass = field(prefs.getString("proxy_pass", ""));
         l.addView(pPass);
 
-        l.addView(makeButton("Список моделей Gemini", new View.OnClickListener() {
+        l.addView(makeButton("Список моделей", new View.OnClickListener() {
             public void onClick(View v) {
-                listModels("gemini", gKey.getText().toString().trim(), gModel,
-                        pHost.getText().toString().trim(), pPass.getText().toString().trim());
+                listModels(Providers.byId(cur[0]), keyF.getText().toString().trim(), modelF,
+                        addrF.getText().toString().trim(), pPass.getText().toString().trim());
             }
         }));
 
-        l.addView(label("DeepSeek: ключ API"));
-        final EditText dKey = field(prefs.getString("deepseek_key", ""));
-        l.addView(dKey);
-        l.addView(label("DeepSeek: модель"));
-        final EditText dModel = field(prefs.getString("deepseek_model", defaultModel("deepseek")));
-        l.addView(dModel);
-        l.addView(makeButton("Список моделей DeepSeek", new View.OnClickListener() {
-            public void onClick(View v) {
-                listModels("deepseek", dKey.getText().toString().trim(), dModel, "", "");
+        spin.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int pos, long id) {
+                String newId = Providers.ALL[pos].id;
+                if (newId.equals(cur[0])) {
+                    return;
+                }
+                edits.put(cur[0], new String[]{keyF.getText().toString(), modelF.getText().toString(),
+                        addrF.getText().toString()});
+                cur[0] = newId;
+                String[] v = edits.get(newId);
+                if (v == null) {
+                    v = loadEdit(newId);
+                }
+                keyF.setText(v[0]);
+                modelF.setText(v[1]);
+                addrF.setText(v[2]);
+                addrLabel.setText(addrHint(Providers.byId(newId)));
             }
-        }));
+
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {
+            }
+        });
 
         final AlertDialog[] holder = new AlertDialog[1];
-        l.addView(label("Ключи можно положить файлом oldai.txt в корень карты памяти "
-                + "(строки gemini=КЛЮЧ и deepseek=КЛЮЧ), чтобы не набирать на телефоне."));
-        l.addView(makeButton("Взять ключи из oldai.txt", new View.OnClickListener() {
+        l.addView(label("Ключи можно положить файлом oldai.txt в корень карты памяти, чтобы не набирать "
+                + "на телефоне. Строки: provider=openai, openai_key=КЛЮЧ, openai_model=МОДЕЛЬ, "
+                + "openai_addr=АДРЕС (вместо openai: gemini, deepseek, anthropic, openrouter, groq, custom)."));
+        l.addView(makeButton("Взять настройки из oldai.txt", new View.OnClickListener() {
             public void onClick(View v) {
                 String res = importKeysFromFile();
                 Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show();
@@ -578,15 +612,25 @@ public class MainActivity extends Activity {
         b.setView(sv);
         b.setPositiveButton("Сохранить", new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int which) {
-                prefs.edit()
-                        .putString("provider", provider.getSelectedItemPosition() == 1 ? "deepseek" : "gemini")
-                        .putString("gemini_key", gKey.getText().toString().trim())
-                        .putString("gemini_model", gModel.getText().toString().trim())
-                        .putString("proxy_host", AiClient.cleanHost(pHost.getText().toString()))
-                        .putString("proxy_pass", pPass.getText().toString().trim())
-                        .putString("deepseek_key", dKey.getText().toString().trim())
-                        .putString("deepseek_model", dModel.getText().toString().trim())
-                        .commit();
+                edits.put(cur[0], new String[]{keyF.getText().toString(), modelF.getText().toString(),
+                        addrF.getText().toString()});
+                SharedPreferences.Editor ed = prefs.edit();
+                ed.putString("provider", cur[0]);
+                ed.putString("proxy_pass", pPass.getText().toString().trim());
+                for (java.util.Map.Entry<String, String[]> en : edits.entrySet()) {
+                    String id = en.getKey();
+                    String[] v = en.getValue();
+                    ed.putString(id + "_key", v[0].trim());
+                    ed.putString(id + "_model", v[1].trim());
+                    ed.putString(Providers.addrKey(id), AiClient.cleanAddress(v[2]));
+                }
+                ed.commit();
+                String addr = AiClient.cleanAddress(addrF.getText().toString());
+                if (addr.length() > 0 && !AiClient.parseEndpoint(addr, "x").tls) {
+                    Toast.makeText(MainActivity.this,
+                            "Внимание: связь с этим адресом без шифрования, ключ и вопросы видны в сети. "
+                                    + "Используй только в своей домашней сети.", Toast.LENGTH_LONG).show();
+                }
             }
         });
         b.setNegativeButton("Отмена", null);
@@ -610,9 +654,13 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private void listModels(final String provider, final String key, final EditText target,
+    private void listModels(final Providers.P prov, final String key, final EditText target,
                             final String proxy, final String proxyPass) {
-        if (key.length() == 0 && !(provider.equals("gemini") && proxy.length() > 0)) {
+        if (prov.host.length() == 0 && proxy.length() == 0) {
+            Toast.makeText(this, "Сначала впиши адрес", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (key.length() == 0 && proxy.length() == 0) {
             Toast.makeText(this, "Сначала впиши ключ", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -621,9 +669,7 @@ public class MainActivity extends Activity {
             @Override
             protected Object doInBackground(Void... params) {
                 try {
-                    AiClient c = new AiClient(getVerifier(),
-                            provider.equals("gemini") ? proxy : "", proxyPass);
-                    return provider.equals("deepseek") ? c.deepseekModels(key) : c.geminiModels(key);
+                    return new AiClient(getVerifier(), prov, proxy, proxyPass).models(key);
                 } catch (Throwable t) {
                     return describe(t);
                 }
@@ -653,7 +699,34 @@ public class MainActivity extends Activity {
         }.execute();
     }
 
-    /** Читает /sdcard/oldai.txt: строки вида gemini=КЛЮЧ, deepseek=КЛЮЧ, gemini_model=..., provider=... */
+    /** Имя настройки для строки из oldai.txt или null, если такой нет. */
+    private static String prefName(String name) {
+        if (name.equals("proxy_pass") || name.equals("provider")) {
+            return name;
+        }
+        // прежние имена
+        if (name.equals("proxy") || name.equals("proxy_host")) {
+            return "proxy_host";
+        }
+        if (name.equals("deepseek_proxy")) {
+            return "deepseek_proxy";
+        }
+        for (int i = 0; i < Providers.ALL.length; i++) {
+            String id = Providers.ALL[i].id;
+            if (name.equals(id) || name.equals(id + "_key")) {
+                return id + "_key";
+            }
+            if (name.equals(id + "_model")) {
+                return id + "_model";
+            }
+            if (name.equals(id + "_addr")) {
+                return Providers.addrKey(id);
+            }
+        }
+        return null;
+    }
+
+    /** Читает /sdcard/oldai.txt: provider=..., ID_key=КЛЮЧ, ID_model=..., ID_addr=..., proxy_pass=... */
     private String importKeysFromFile() {
         File f = new File(Environment.getExternalStorageDirectory(), "oldai.txt");
         if (!f.exists()) {
@@ -666,31 +739,30 @@ public class MainActivity extends Activity {
             try {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    line = line.replace("﻿", "").trim();
+                    line = line.replace("\uFEFF", "").trim();
                     int eq = line.indexOf('=');
                     if (line.length() == 0 || line.startsWith("#") || eq <= 0) {
                         continue;
                     }
-                    String name = line.substring(0, eq).trim().toLowerCase(Locale.US);
+                    String name = prefName(line.substring(0, eq).trim().toLowerCase(Locale.US));
                     String val = line.substring(eq + 1).trim();
+                    if (name == null) {
+                        continue;
+                    }
                     if (val.length() >= 2 && (val.startsWith("\"") && val.endsWith("\""))) {
                         val = val.substring(1, val.length() - 1);
                     }
-                    if (name.equals("gemini")) {
-                        name = "gemini_key";
-                    } else if (name.equals("deepseek")) {
-                        name = "deepseek_key";
-                    } else if (name.equals("proxy")) {
-                        name = "proxy_host";
-                        val = AiClient.cleanHost(val);
+                    if (name.equals("provider")) {
+                        val = val.toLowerCase(Locale.US);
+                        if (!Providers.byId(val).id.equals(val)) {
+                            continue;
+                        }
+                    } else if (name.equals("proxy_host") || name.equals("deepseek_proxy")
+                            || name.endsWith("_addr")) {
+                        val = AiClient.cleanAddress(val);
                     }
-                    if (name.equals("gemini_key") || name.equals("deepseek_key")
-                            || name.equals("proxy_host") || name.equals("proxy_pass")
-                            || name.equals("gemini_model") || name.equals("deepseek_model")
-                            || (name.equals("provider") && (val.equals("gemini") || val.equals("deepseek")))) {
-                        ed.putString(name, val);
-                        n++;
-                    }
+                    ed.putString(name, val);
+                    n++;
                 }
             } finally {
                 r.close();

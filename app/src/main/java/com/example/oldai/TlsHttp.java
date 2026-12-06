@@ -2,6 +2,7 @@ package com.example.oldai;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -35,33 +36,44 @@ final class TlsHttp {
     }
 
     /**
-     * @param headers пары «имя, значение», например {"x-goog-api-key", key}
-     * @param body    тело запроса или null
+     * @param tls        true — шифрованное соединение (HTTPS), false — обычный HTTP (для адресов-IP в своей сети)
+     * @param hostHeader значение заголовка Host (имя или имя:порт)
+     * @param headers    пары «имя, значение», например {"x-goog-api-key", key}
+     * @param body       тело запроса или null
      */
-    static HttpReader.Response request(String method, String host, String path, String[] headers,
-                                       byte[] body, CertVerifier verifier, int readTimeoutMs)
-            throws IOException {
+    static HttpReader.Response request(String method, String host, int port, boolean tls, String hostHeader,
+                                       String path, String[] headers, byte[] body, CertVerifier verifier,
+                                       int readTimeoutMs) throws IOException {
         Socket socket = new Socket();
         TlsClientProtocol protocol = null;
         try {
-            socket.connect(new InetSocketAddress(host, 443), 20000);
+            socket.connect(new InetSocketAddress(host, port), 20000);
             socket.setSoTimeout(readTimeoutMs);
 
-            protocol = new TlsClientProtocol(socket.getInputStream(), socket.getOutputStream(),
-                    new SecureRandom());
-            VerifyingClient client = new VerifyingClient(host, verifier);
-            try {
-                protocol.connect(client);
-            } catch (IOException e) {
-                if (client.verifyError != null) {
-                    throw new IOException(client.verifyError);
+            InputStream in;
+            OutputStream out;
+            if (tls) {
+                protocol = new TlsClientProtocol(socket.getInputStream(), socket.getOutputStream(),
+                        new SecureRandom());
+                VerifyingClient client = new VerifyingClient(host, verifier);
+                try {
+                    protocol.connect(client);
+                } catch (IOException e) {
+                    if (client.verifyError != null) {
+                        throw new IOException(client.verifyError);
+                    }
+                    throw new IOException("Не удалось установить защищённое соединение: " + e);
                 }
-                throw new IOException("Не удалось установить защищённое соединение: " + e);
+                in = protocol.getInputStream();
+                out = protocol.getOutputStream();
+            } else {
+                in = socket.getInputStream();
+                out = socket.getOutputStream();
             }
 
             StringBuilder req = new StringBuilder();
             req.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
-            req.append("Host: ").append(host).append("\r\n");
+            req.append("Host: ").append(hostHeader).append("\r\n");
             req.append("User-Agent: OldAI/1.0\r\n");
             req.append("Accept: application/json\r\n");
             req.append("Accept-Encoding: identity\r\n");
@@ -81,11 +93,10 @@ final class TlsHttp {
             if (body != null) {
                 all.write(body);
             }
-            OutputStream out = protocol.getOutputStream();
             out.write(all.toByteArray());
             out.flush();
 
-            return HttpReader.read(protocol.getInputStream(), 8 * 1024 * 1024);
+            return HttpReader.read(in, 8 * 1024 * 1024);
         } finally {
             if (protocol != null) {
                 try {
