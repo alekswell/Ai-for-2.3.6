@@ -37,7 +37,7 @@ final class AiClient {
         if (a == null) {
             return "";
         }
-        a = a.trim().replaceAll("[^A-Za-z0-9.:/_-]", "");
+        a = a.trim().replaceAll("[^A-Za-z0-9.:/_@-]", "");
         while (a.endsWith("/")) {
             a = a.substring(0, a.length() - 1);
         }
@@ -51,6 +51,8 @@ final class AiClient {
         int port = 443;
         String hostHeader;
         String basePath = "";
+        /** К какому узлу подключаться по сети. Обычно равен host, но может быть IP (формат IP@имя). */
+        String connectHost;
     }
 
     static Endpoint parseEndpoint(String addr, String defaultHost) {
@@ -58,6 +60,7 @@ final class AiClient {
         addr = cleanAddress(addr);
         if (addr.length() == 0) {
             e.host = defaultHost;
+            e.connectHost = defaultHost;
             e.hostHeader = defaultHost;
             return e;
         }
@@ -75,25 +78,50 @@ final class AiClient {
             e.basePath = addr.substring(slash);
             addr = addr.substring(0, slash);
         }
+        // Формат IP@имя: подключаемся к IP, а имя используем для шифрования, сертификата и заголовка Host
+        String connectPart = null;
+        int at = addr.indexOf('@');
+        if (at >= 0) {
+            connectPart = addr.substring(0, at);
+            addr = addr.substring(at + 1);
+        }
         int explicitPort = -1;
         int colon = addr.lastIndexOf(':');
         if (colon >= 0) {
-            try {
-                explicitPort = Integer.parseInt(addr.substring(colon + 1));
-            } catch (NumberFormatException ex) {
-                explicitPort = -1;
-            }
+            explicitPort = parsePort(addr.substring(colon + 1));
             addr = addr.substring(0, colon);
         }
+        String connect = addr;
+        if (connectPart != null && connectPart.length() > 0) {
+            int c2 = connectPart.lastIndexOf(':');
+            if (c2 >= 0) {
+                if (explicitPort < 0) {
+                    explicitPort = parsePort(connectPart.substring(c2 + 1));
+                }
+                connectPart = connectPart.substring(0, c2);
+            }
+            if (connectPart.length() > 0) {
+                connect = connectPart;
+            }
+        }
         e.host = addr;
+        e.connectHost = connect;
         // У голого IP не бывает нормального сертификата, поэтому без схемы считаем его обычным HTTP
-        if (!explicitScheme && addr.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
+        if (!explicitScheme && connectPart == null && addr.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
             e.tls = false;
         }
         int def = e.tls ? 443 : 80;
         e.port = explicitPort > 0 && explicitPort < 65536 ? explicitPort : def;
         e.hostHeader = e.port == def ? e.host : e.host + ":" + e.port;
         return e;
+    }
+
+    private static int parsePort(String s) {
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
     }
 
     /** suffix — часть после базового пути, например /chat/completions. */
@@ -104,8 +132,11 @@ final class AiClient {
             throw new Exception("Для этой нейросети нужен адрес. Пример: api.example.com/v1 "
                     + "или 192.168.1.5:11434/v1");
         }
+        if (e.connectHost.length() == 0) {
+            throw new Exception("Адрес указан неверно. Пример: имя.workers.dev или 104.21.5.10@имя.workers.dev");
+        }
         String base = e.basePath.length() > 0 ? e.basePath : provider.basePath;
-        return TlsHttp.request(method, e.host, e.port, e.tls, e.hostHeader, base + suffix,
+        return TlsHttp.request(method, e.connectHost, e.host, e.port, e.tls, e.hostHeader, base + suffix,
                 headers, body, verifier, timeoutMs);
     }
 

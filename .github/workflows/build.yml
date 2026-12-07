@@ -23,6 +23,15 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Download Tesseract language data (v3.04, needed by tess-two)
+        run: |
+          mkdir -p app/src/main/assets/tessdata
+          for L in rus eng; do
+            curl -fL --retry 3 -o "app/src/main/assets/tessdata/$L.traineddata" \
+              "https://raw.githubusercontent.com/tesseract-ocr/tessdata/3.04.00/$L.traineddata"
+          done
+          ls -la app/src/main/assets/tessdata
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 

@@ -36,18 +36,19 @@ final class TlsHttp {
     }
 
     /**
+     * @param connectHost к какому узлу подключаться (имя или IP); host используется для SNI и проверки сертификата
      * @param tls        true — шифрованное соединение (HTTPS), false — обычный HTTP (для адресов-IP в своей сети)
      * @param hostHeader значение заголовка Host (имя или имя:порт)
      * @param headers    пары «имя, значение», например {"x-goog-api-key", key}
      * @param body       тело запроса или null
      */
-    static HttpReader.Response request(String method, String host, int port, boolean tls, String hostHeader,
-                                       String path, String[] headers, byte[] body, CertVerifier verifier,
-                                       int readTimeoutMs) throws IOException {
+    static HttpReader.Response request(String method, String connectHost, String host, int port, boolean tls,
+                                       String hostHeader, String path, String[] headers, byte[] body,
+                                       CertVerifier verifier, int readTimeoutMs) throws IOException {
         Socket socket = new Socket();
         TlsClientProtocol protocol = null;
         try {
-            socket.connect(new InetSocketAddress(host, port), 20000);
+            socket.connect(new InetSocketAddress(connectHost, port), 20000);
             socket.setSoTimeout(readTimeoutMs);
 
             InputStream in;

@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_CAMERA = 1;
     private static final int REQ_GALLERY = 2;
-    private static final int MAX_SIDE = 1024;      // длинная сторона фото, пикселей
+    private static final int MAX_SIDE = 1600;      // длинная сторона фото, пикселей
     private static final int MAX_HISTORY = 20;     // сколько последних реплик помнить
 
     static {
@@ -253,7 +253,7 @@ public class MainActivity extends Activity {
         final Providers.P prov = Providers.byId(prefs.getString("provider", "gemini"));
         final String key = prefs.getString(prov.id + "_key", "").trim();
         final String model = prefs.getString(prov.id + "_model", prov.model).trim();
-        final String proxy = prefs.getString(Providers.addrKey(prov.id), "").trim();
+        final String proxy = prefs.getString(Providers.addrKey(prov.id), Defaults.addrFor(prov.id)).trim();
         final String proxyPass = prefs.getString("proxy_pass", "").trim();
         if (prov.host.length() == 0 && proxy.length() == 0) {
             appendChat("Для «" + prov.title + "» впиши адрес в «Настройках».");
@@ -265,13 +265,15 @@ public class MainActivity extends Activity {
             openSettings();
             return;
         }
-        if (img != null && !prov.vision) {
-            appendChat(prov.title + " через API не принимает фото. Выбери другую нейросеть "
-                    + "в «Настройках» (например Gemini) или нажми «Убрать».");
-            return;
-        }
+        // Нейросеть без зрения (DeepSeek): текст с фото распознаётся на телефоне и уходит ей как текст
+        final boolean viaOcr = img != null && !prov.vision;
 
         appendChat("Вы: " + (img != null ? "[фото] " : "") + prompt);
+        if (viaOcr) {
+            appendChat("(Текст с фото распознаётся на телефоне, это может занять до минуты. "
+                    + "Отвечает " + prov.title + ".)");
+            statusView.setText("Распознаю текст…");
+        }
         input.setText("");
         clearPhoto();
         setBusy(true);
@@ -281,8 +283,27 @@ public class MainActivity extends Activity {
             @Override
             protected String[] doInBackground(Void... params) {
                 try {
+                    String text = prompt;
+                    byte[] photo = img;
+                    String recognized = "";
+                    if (viaOcr) {
+                        try {
+                            recognized = Ocr.recognize(MainActivity.this, img, "rus+eng");
+                        } catch (Throwable t) {
+                            return new String[]{"err", "Не удалось распознать текст на фото: " + describe(t)};
+                        }
+                        if (recognized.length() == 0) {
+                            return new String[]{"err", "Текст на фото не найден. Сфотографируй ближе, ровно и при "
+                                    + "хорошем свете, чтобы текст занимал почти весь кадр."};
+                        }
+                        text = "[К сообщению приложено фото. Текст, распознанный на нём программой "
+                                + "(возможны ошибки в буквах и цифрах):\n" + recognized + "\n]\n"
+                                + (prompt.length() == 0
+                                ? "Реши задачу или переведи этот текст." : prompt);
+                        photo = null;
+                    }
                     AiClient client = new AiClient(getVerifier(), prov, proxy, proxyPass);
-                    return new String[]{"ok", client.chat(key, model, hist, prompt, img)};
+                    return new String[]{"ok", client.chat(key, model, hist, text, photo), text, recognized};
                 } catch (Throwable t) {
                     return new String[]{"err", describe(t)};
                 }
@@ -292,11 +313,14 @@ public class MainActivity extends Activity {
             protected void onPostExecute(String[] result) {
                 setBusy(false);
                 if ("ok".equals(result[0])) {
-                    String userText = (img != null ? "[фото] " : "") + prompt;
+                    String userText = result.length > 2 ? result[2] : (img != null ? "[фото] " : "") + prompt;
                     history.add(new String[]{"user", userText});
                     history.add(new String[]{"model", result[1]});
                     while (history.size() > MAX_HISTORY) {
                         history.remove(0);
+                    }
+                    if (result.length > 3 && result[3].length() > 0) {
+                        appendChat("Распознано с фото:\n" + result[3]);
                     }
                     appendChat("ИИ: " + result[1]);
                 } else {
@@ -513,7 +537,7 @@ public class MainActivity extends Activity {
         return new String[]{
                 prefs.getString(id + "_key", ""),
                 prefs.getString(id + "_model", p.model),
-                prefs.getString(Providers.addrKey(id), "")};
+                prefs.getString(Providers.addrKey(id), Defaults.addrFor(id))};
     }
 
     private static String addrHint(Providers.P p) {
@@ -522,7 +546,8 @@ public class MainActivity extends Activity {
                     + "(Ollama на ПК). IP без https:// идёт обычным HTTP.";
         }
         return "Свой адрес вместо официального (необязательно): имя сайта или IP, например "
-                + "oldai.name.workers.dev или 192.168.1.5:8080. Если указан, запросы идут туда, "
+                + "oldai.name.workers.dev, 192.168.1.5:8080 или 104.21.5.10@oldai.name.workers.dev "
+                + "(IP Cloudflare и имя). Если указан, запросы идут туда, "
                 + "а ключ можно оставить пустым, если он задан на том конце.";
     }
 
@@ -537,7 +562,7 @@ public class MainActivity extends Activity {
         final Spinner spin = new Spinner(this);
         String[] titles = new String[Providers.ALL.length];
         for (int i = 0; i < titles.length; i++) {
-            titles[i] = Providers.ALL[i].title + (Providers.ALL[i].vision ? "" : " (только текст)");
+            titles[i] = Providers.ALL[i].title + (Providers.ALL[i].vision ? "" : " (с фото: распознаёт текст)");
         }
         ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, titles);
         ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);

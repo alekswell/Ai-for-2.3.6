@@ -12,6 +12,9 @@ android {
         targetSdk 10      // поведение как на Android 2.3 (без новых разрешений и ограничений)
         versionCode 1
         versionName "1.0"
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86'
+        }
     }
 
     compileOptions {
@@ -35,4 +38,6 @@ dependencies {
     // TLS 1.2 на чистой Java: на Android 2.3 системный TLS слишком старый
     implementation 'com.madgag.spongycastle:core:1.58.0.0'
     implementation 'com.madgag.spongycastle:prov:1.58.0.0'
+    // распознавание текста на фото (Tesseract), работает на Android 2.3+
+    implementation 'com.github.rmtheis:tess-two:9.1.0'
 }
